@@ -34,6 +34,61 @@ class ListCommandTest(ShelfTestCase):
         ])
 
 
+class ListStatusFilterTest(ShelfTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.shelf("add", "Dune", "Frank Herbert")
+        self.shelf("add", "Kindred", "Octavia E. Butler", "--status", "reading")
+        self.shelf("add", "Emma", "Jane Austen", "--status", "done")
+        self.shelf("add", "Persuasion", "Jane Austen")
+
+    def test_filters_by_each_valid_status_keeping_format_and_order(self):
+        expected = {
+            "to-read": [
+                "#1 [to-read] Dune by Frank Herbert",
+                "#4 [to-read] Persuasion by Jane Austen",
+            ],
+            "reading": ["#2 [reading] Kindred by Octavia E. Butler"],
+            "done": ["#3 [done] Emma by Jane Austen"],
+        }
+        for status, lines in expected.items():
+            with self.subTest(status=status):
+                result = self.shelf("list", "--status", status)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), lines)
+
+    def test_without_a_filter_every_book_is_listed_as_before(self):
+        result = self.shelf("list")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(result.stdout.splitlines()), 4)
+
+    def test_no_match_names_the_requested_status_and_exits_zero(self):
+        self.shelf("finish", "2")  # the only book being read is now done
+
+        result = self.shelf("list", "--status", "reading")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "No books with status reading.\n")
+
+    def test_an_invalid_status_exits_2_and_lists_the_valid_values(self):
+        result = self.shelf("list", "--status", "abandoned")
+
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stdout, "")
+        for status in ("to-read", "reading", "done"):
+            self.assertIn(status, result.stderr)
+
+    def test_a_filter_on_an_empty_shelf_reports_no_books_with_that_status(self):
+        self.shelf_path.unlink()
+
+        result = self.shelf("list", "--status", "done")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "No books with status done.\n")
+
+
 class StartAndFinishCommandTest(ShelfTestCase):
     def test_start_then_finish_a_book(self):
         self.shelf("add", "Dune", "Frank Herbert")
