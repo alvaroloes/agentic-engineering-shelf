@@ -1,3 +1,9 @@
+import contextlib
+import io
+import os
+from unittest import mock
+
+from shelf.cli import main
 from tests.support import ShelfTestCase
 
 
@@ -147,7 +153,7 @@ class ImportCommandTest(ShelfTestCase):
         self.shelf("add", "Emma", "Jane Austen", "--status", "done")
         path = self.write_csv("title,author\nEmma,Jane Austen\nDune,Frank Herbert\n")
 
-        result = self.shelf("import", path)
+        result = self.shelf("import", path, "--on-duplicate", "skip")
 
         self.assertEqual(result.stdout, "Imported 1, skipped 1 already on the shelf.\n")
         self.assertEqual(self.shelf("list").stdout.splitlines(), [
@@ -158,12 +164,12 @@ class ImportCommandTest(ShelfTestCase):
     def test_a_row_repeated_in_the_file_is_imported_once(self):
         path = self.write_csv("title,author\nDune,Frank Herbert\nDune,Frank Herbert\n")
 
-        result = self.shelf("import", path)
+        result = self.shelf("import", path, "--on-duplicate", "skip")
 
         self.assertEqual(result.stdout, "Imported 1, skipped 1 already on the shelf.\n")
 
     def test_the_example_books_csv_imports_five_books(self):
-        result = self.shelf("import", "books.csv")
+        result = self.shelf("import", "books.csv", "--on-duplicate", "skip")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "Imported 5, skipped 2 already on the shelf.\n")
@@ -191,3 +197,109 @@ class ImportCommandTest(ShelfTestCase):
 
         self.assertEqual(result.returncode, 1)
         self.assertTrue(result.stderr.startswith("shelf: error: cannot read"), result.stderr)
+
+
+class ImportDuplicateTest(ShelfTestCase):
+    """--on-duplicate. The prompt tests run main() in-process with a fake terminal."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.shelf("add", "Emma", "Jane Austen", "--status", "done")
+        self.path = self.home / "books.csv"
+        self.path.write_text(
+            "title,author\nEmma,Jane Austen\nDune,Frank Herbert\nDune,Frank Herbert\n",
+            encoding="utf-8",
+        )
+
+    def books(self) -> list[str]:
+        return self.shelf("list").stdout.splitlines()
+
+    def ask(self, answers: str):
+        """Run ``shelf import`` with ``answers`` typed at a terminal."""
+        class Terminal(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        env = {"SHELF_PATH": str(self.shelf_path), "HOME": str(self.home)}
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, env), \
+                mock.patch("sys.stdin", Terminal(answers)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = main(["import", str(self.path)])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_add_creates_a_new_book_for_every_duplicate(self):
+        result = self.shelf("import", str(self.path), "--on-duplicate", "add")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "Imported 3, skipped 0 already on the shelf.\n")
+        self.assertEqual(self.books(), [
+            "#1 [done] Emma by Jane Austen",
+            "#2 [to-read] Emma by Jane Austen",
+            "#3 [to-read] Dune by Frank Herbert",
+            "#4 [to-read] Dune by Frank Herbert",
+        ])
+
+    def test_skip_leaves_every_duplicate_out(self):
+        result = self.shelf("import", str(self.path), "--on-duplicate", "skip")
+
+        self.assertEqual(result.stdout, "Imported 1, skipped 2 already on the shelf.\n")
+        self.assertEqual(self.books(), [
+            "#1 [done] Emma by Jane Austen",
+            "#2 [to-read] Dune by Frank Herbert",
+        ])
+
+    def test_without_a_terminal_ask_fails_and_points_to_the_flag(self):
+        result = self.shelf("import", str(self.path))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--on-duplicate add", result.stderr)
+        self.assertIn("--on-duplicate skip", result.stderr)
+        self.assertEqual(self.books(), ["#1 [done] Emma by Jane Austen"])
+
+    def test_without_a_terminal_a_file_with_no_duplicates_still_imports(self):
+        self.path.write_text("title,author\nDune,Frank Herbert\n", encoding="utf-8")
+
+        result = self.shelf("import", str(self.path))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_ask_add_then_skip(self):
+        code, out, _ = self.ask("a\ns\n")
+
+        self.assertEqual(code, 0)
+        self.assertIn("Imported 2, skipped 1", out)
+        self.assertIn('Duplicate (line 2): "Emma" by Jane Austen', out)
+        self.assertIn("already: #1 [done] Emma by Jane Austen", out)
+        self.assertIn("already: earlier in this file (line 3)", out)
+        self.assertEqual(self.books(), [
+            "#1 [done] Emma by Jane Austen",
+            "#2 [to-read] Emma by Jane Austen",
+            "#3 [to-read] Dune by Frank Herbert",
+        ])
+
+    def test_ask_skip_everything(self):
+        code, out, _ = self.ask("s\ns\n")
+
+        self.assertEqual(code, 0)
+        self.assertIn("Imported 1, skipped 2", out)
+
+    def test_ask_quit_saves_nothing_even_after_earlier_answers(self):
+        code, out, _ = self.ask("a\nq\n")
+
+        self.assertEqual(code, 1)
+        self.assertIn("nothing was saved", out)
+        self.assertEqual(self.books(), ["#1 [done] Emma by Jane Austen"])
+
+    def test_ask_repeats_the_question_after_an_invalid_answer(self):
+        code, out, _ = self.ask("x\n\ns\ns\n")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("Please answer a, s or q."), 2)
+        self.assertIn("Imported 1, skipped 2", out)
+
+    def test_ask_treats_the_end_of_input_as_quit(self):
+        code, _, _ = self.ask("a\n")
+
+        self.assertEqual(code, 1)
+        self.assertEqual(self.books(), ["#1 [done] Emma by Jane Austen"])
