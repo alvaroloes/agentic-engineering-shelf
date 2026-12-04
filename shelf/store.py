@@ -58,6 +58,18 @@ class Store:
         self.save(books)
         return book
 
+    def add_many(self, entries: list[tuple[str, str]]) -> list[Book]:
+        """Add several (title, author) books as to-read, saving the file once."""
+        books = self.load()
+        next_id = max((book.id for book in books), default=0) + 1
+        added = [
+            Book(id=next_id + offset, title=title, author=author)
+            for offset, (title, author) in enumerate(entries)
+        ]
+        if added:
+            self.save(books + added)
+        return added
+
     def move(self, book_id: int, status: str) -> Book:
         books = self.load()
         book = find(books, book_id)

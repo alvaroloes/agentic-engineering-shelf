@@ -112,3 +112,82 @@ class UsageTest(ShelfTestCase):
 
         self.assertEqual(result.returncode, 2)
         self.assertIn("usage: shelf", result.stderr)
+
+
+class ImportCommandTest(ShelfTestCase):
+    def write_csv(self, text: str, name: str = "books.csv") -> str:
+        path = self.home / name
+        path.write_text(text, encoding="utf-8")
+        return str(path)
+
+    def test_imports_every_book_as_to_read_in_file_order(self):
+        path = self.write_csv('title,author\nDune,Frank Herbert\n"I, Robot",Isaac Asimov\n')
+
+        result = self.shelf("import", path)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "Imported 2, skipped 0 already on the shelf.\n")
+        self.assertEqual(self.shelf("list").stdout.splitlines(), [
+            "#1 [to-read] Dune by Frank Herbert",
+            "#2 [to-read] I, Robot by Isaac Asimov",
+        ])
+
+    def test_new_ids_continue_after_the_existing_books(self):
+        self.shelf("add", "Emma", "Jane Austen", "--status", "done")
+        path = self.write_csv("title,author\nDune,Frank Herbert\n")
+
+        self.shelf("import", path)
+
+        self.assertEqual(self.shelf("list").stdout.splitlines(), [
+            "#1 [done] Emma by Jane Austen",
+            "#2 [to-read] Dune by Frank Herbert",
+        ])
+
+    def test_books_already_on_the_shelf_are_left_alone(self):
+        self.shelf("add", "Emma", "Jane Austen", "--status", "done")
+        path = self.write_csv("title,author\nEmma,Jane Austen\nDune,Frank Herbert\n")
+
+        result = self.shelf("import", path)
+
+        self.assertEqual(result.stdout, "Imported 1, skipped 1 already on the shelf.\n")
+        self.assertEqual(self.shelf("list").stdout.splitlines(), [
+            "#1 [done] Emma by Jane Austen",
+            "#2 [to-read] Dune by Frank Herbert",
+        ])
+
+    def test_a_row_repeated_in_the_file_is_imported_once(self):
+        path = self.write_csv("title,author\nDune,Frank Herbert\nDune,Frank Herbert\n")
+
+        result = self.shelf("import", path)
+
+        self.assertEqual(result.stdout, "Imported 1, skipped 1 already on the shelf.\n")
+
+    def test_the_example_books_csv_imports_five_books(self):
+        result = self.shelf("import", "books.csv")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "Imported 5, skipped 2 already on the shelf.\n")
+
+    def test_a_wrong_header_is_an_error_and_imports_nothing(self):
+        path = self.write_csv("name,writer\nDune,Frank Herbert\n")
+
+        result = self.shelf("import", path)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("header title,author", result.stderr)
+        self.assertFalse(self.shelf_path.exists())
+
+    def test_a_bad_row_is_an_error_and_imports_nothing(self):
+        path = self.write_csv("title,author\nDune,Frank Herbert\nKindred,\n")
+
+        result = self.shelf("import", path)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("line 3", result.stderr)
+        self.assertFalse(self.shelf_path.exists())
+
+    def test_a_missing_file_is_an_error(self):
+        result = self.shelf("import", str(self.home / "nope.csv"))
+
+        self.assertEqual(result.returncode, 1)
+        self.assertTrue(result.stderr.startswith("shelf: error: cannot read"), result.stderr)
